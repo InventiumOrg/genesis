@@ -1,6 +1,12 @@
-/** Warehouses and their storage rooms. */
+/**
+ * Warehouses and their storage rooms.
+ *
+ * Every function here takes `tenantId` first, and every query filters by it.
+ * It is a required parameter rather than something the module looks up for
+ * itself, so a caller that has not established who is asking cannot compile.
+ */
 
-import { desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
 
 import { db } from '@/db';
 import { storageRooms, warehouses } from '@/db/schema';
@@ -48,18 +54,23 @@ function row(r: typeof warehouses.$inferSelect): BackendWarehouseRow {
 }
 
 export async function listWarehouses(
+  tenantId: number,
   filters: { search?: string; page?: number; limit?: number } = {},
 ): Promise<{ items: BackendWarehouseRow[]; pagination: Pagination }> {
   const page = Math.max(1, filters.page ?? 1);
   const limit = Math.max(1, filters.limit ?? 10);
   const needle = filters.search?.trim();
+  // The tenant filter is first and unconditional; the search narrows inside it.
   const where = needle
-    ? or(
-        ilike(warehouses.name, `%${needle}%`),
-        ilike(warehouses.city, `%${needle}%`),
-        ilike(warehouses.district, `%${needle}%`),
+    ? and(
+        eq(warehouses.tenantId, tenantId),
+        or(
+          ilike(warehouses.name, `%${needle}%`),
+          ilike(warehouses.city, `%${needle}%`),
+          ilike(warehouses.district, `%${needle}%`),
+        ),
       )
-    : undefined;
+    : eq(warehouses.tenantId, tenantId);
 
   const [{ count }] = await db
     .select({ count: sql<number>`count(*)::int` })
@@ -77,15 +88,25 @@ export async function listWarehouses(
   return { items: rows.map(row), pagination: paginate(Number(count), page, limit) };
 }
 
-export async function getWarehouse(id: number): Promise<BackendWarehouseRow | null> {
-  const [found] = await db.select().from(warehouses).where(eq(warehouses.id, id));
+export async function getWarehouse(
+  tenantId: number,
+  id: number,
+): Promise<BackendWarehouseRow | null> {
+  const [found] = await db
+    .select()
+    .from(warehouses)
+    .where(and(eq(warehouses.id, id), eq(warehouses.tenantId, tenantId)));
   return found ? row(found) : null;
 }
 
-export async function createWarehouse(input: WarehouseInput): Promise<BackendWarehouseRow> {
+export async function createWarehouse(
+  tenantId: number,
+  input: WarehouseInput,
+): Promise<BackendWarehouseRow> {
   const [created] = await db
     .insert(warehouses)
     .values({
+      tenantId,
       name: input.name,
       address: input.address ?? '',
       ward: input.ward ?? '',
@@ -100,10 +121,14 @@ export async function createWarehouse(input: WarehouseInput): Promise<BackendWar
 }
 
 export async function updateWarehouse(
+  tenantId: number,
   id: number,
   input: Partial<WarehouseInput>,
 ): Promise<BackendWarehouseRow | null> {
-  const [existing] = await db.select().from(warehouses).where(eq(warehouses.id, id));
+  const [existing] = await db
+    .select()
+    .from(warehouses)
+    .where(and(eq(warehouses.id, id), eq(warehouses.tenantId, tenantId)));
   if (!existing) return null;
   const [updated] = await db
     .update(warehouses)
@@ -117,21 +142,26 @@ export async function updateWarehouse(
       latitude: input.latitude === undefined ? existing.latitude : input.latitude,
       longitude: input.longitude === undefined ? existing.longitude : input.longitude,
     })
-    .where(eq(warehouses.id, id))
+    .where(and(eq(warehouses.id, id), eq(warehouses.tenantId, tenantId)))
     .returning();
   return row(updated);
 }
 
-export async function deleteWarehouse(id: number): Promise<boolean> {
-  const gone = await db.delete(warehouses).where(eq(warehouses.id, id)).returning({ id: warehouses.id });
+export async function deleteWarehouse(tenantId: number, id: number): Promise<boolean> {
+  const gone = await db
+    .delete(warehouses)
+    .where(and(eq(warehouses.id, id), eq(warehouses.tenantId, tenantId)))
+    .returning({ id: warehouses.id });
   return gone.length > 0;
 }
 
-export async function listStorageRooms(warehouseId: number) {
+export async function listStorageRooms(tenantId: number, warehouseId: number) {
   const rows = await db
     .select()
     .from(storageRooms)
-    .where(eq(storageRooms.warehouseId, warehouseId))
+    .where(
+      and(eq(storageRooms.warehouseId, warehouseId), eq(storageRooms.tenantId, tenantId)),
+    )
     .orderBy(storageRooms.id);
   return rows.map((r) => ({
     ID: r.id,
@@ -141,8 +171,20 @@ export async function listStorageRooms(warehouseId: number) {
   }));
 }
 
-export async function createStorageRoom(warehouseId: number, name: string) {
-  const [created] = await db.insert(storageRooms).values({ warehouseId, name }).returning();
+export async function createStorageRoom(
+  tenantId: number,
+  warehouseId: number,
+  name: string,
+) {
+  // The parent warehouse must be in this tenant, or a guessed id would attach
+  // a room to someone else's warehouse.
+  const parent = await getWarehouse(tenantId, warehouseId);
+  if (!parent) return null;
+
+  const [created] = await db
+    .insert(storageRooms)
+    .values({ tenantId, warehouseId, name })
+    .returning();
   return {
     ID: created.id,
     WarehouseID: created.warehouseId,
@@ -151,7 +193,10 @@ export async function createStorageRoom(warehouseId: number, name: string) {
   };
 }
 
-export async function deleteStorageRoom(id: number): Promise<boolean> {
-  const gone = await db.delete(storageRooms).where(eq(storageRooms.id, id)).returning({ id: storageRooms.id });
+export async function deleteStorageRoom(tenantId: number, id: number): Promise<boolean> {
+  const gone = await db
+    .delete(storageRooms)
+    .where(and(eq(storageRooms.id, id), eq(storageRooms.tenantId, tenantId)))
+    .returning({ id: storageRooms.id });
   return gone.length > 0;
 }

@@ -27,8 +27,100 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
+/**
+ * One customer. Everything else in this file belongs to exactly one.
+ *
+ * Created when a customer registers; the person who registered owns it and is
+ * its first admin (IM-44). `tenantId` then appears on every other table, and
+ * every query filters by it. Denormalised onto children — `storage_rooms` could
+ * reach its tenant through `warehouses` — because a filter you have to join for
+ * is a filter somebody eventually forgets, and the cost of forgetting is one
+ * customer reading another's stock.
+ */
+export const tenants = pgTable('tenants', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  /** Clerk user id of the owner. The first admin, and never removable. */
+  ownerUserId: text('owner_user_id').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * A person's place in a tenant: which tenant, and which single role.
+ *
+ * One row per person per tenant, enforced by a unique index. One role each was
+ * decided in IM-44, so the role is a column here rather than a join table —
+ * a second role would need a schema change, which is the right amount of
+ * friction for a rule somebody chose on purpose.
+ *
+ * Clerk's `publicMetadata` carries the same role for the client to read, but
+ * this table is what the queries scope by. A role that only existed in Clerk
+ * would be a permission the database cannot check.
+ */
+export const memberships = pgTable(
+  'memberships',
+  {
+    id: serial('id').primaryKey(),
+    tenantId: integer('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    /** Clerk user id. Text, because Clerk's ids are not integers. */
+    userId: text('user_id').notNull(),
+    /** 'admin' | 'outlet_admin' | 'outlet_member' | 'warehouse_admin' | 'warehouse_member' */
+    role: text('role').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('memberships_tenant_user_idx').on(t.tenantId, t.userId),
+    index('memberships_user_idx').on(t.userId),
+  ],
+);
+
+/**
+ * Which tills a person works. Only outlet roles ever have rows here.
+ *
+ * A separate table and not a column on `memberships`, because an outlet admin
+ * can be assigned more than one till (IM-44) and a column could hold one.
+ */
+export const membershipPos = pgTable(
+  'membership_pos',
+  {
+    membershipId: integer('membership_id')
+      .notNull()
+      .references(() => memberships.id, { onDelete: 'cascade' }),
+    posId: integer('pos_id')
+      .notNull()
+      .references(() => pointsOfSale.id, { onDelete: 'cascade' }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.membershipId, t.posId] }),
+    index('membership_pos_pos_idx').on(t.posId),
+  ],
+);
+
+/** Which warehouses a person works. Only warehouse roles have rows here. */
+export const membershipWarehouses = pgTable(
+  'membership_warehouses',
+  {
+    membershipId: integer('membership_id')
+      .notNull()
+      .references(() => memberships.id, { onDelete: 'cascade' }),
+    warehouseId: integer('warehouse_id')
+      .notNull()
+      .references(() => warehouses.id, { onDelete: 'cascade' }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.membershipId, t.warehouseId] }),
+    index('membership_warehouses_warehouse_idx').on(t.warehouseId),
+  ],
+);
+
 export const warehouses = pgTable('warehouses', {
   id: serial('id').primaryKey(),
+  /** The customer this row belongs to. Every query filters by it. */
+  tenantId: integer('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
   name: text('name').notNull(),
   address: text('address').notNull().default(''),
   ward: text('ward').notNull().default(''),
@@ -49,6 +141,10 @@ export const storageRooms = pgTable(
   'storage_rooms',
   {
     id: serial('id').primaryKey(),
+    /** The customer this row belongs to. Every query filters by it. */
+    tenantId: integer('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
     warehouseId: integer('warehouse_id')
       .notNull()
       .references(() => warehouses.id, { onDelete: 'cascade' }),
@@ -62,6 +158,10 @@ export const pointsOfSale = pgTable(
   'points_of_sale',
   {
     id: serial('id').primaryKey(),
+    /** The customer this row belongs to. Every query filters by it. */
+    tenantId: integer('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     location: text('location').notNull().default(''),
     /** 'active' | 'inactive' — an inactive POS is out of play, never an alarm. */
@@ -81,6 +181,10 @@ export const inventoryItems = pgTable(
   'inventory_items',
   {
     id: serial('id').primaryKey(),
+    /** The customer this row belongs to. Every query filters by it. */
+    tenantId: integer('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     unit: text('unit').notNull().default(''),
     measure: text('measure').notNull().default(''),
@@ -103,6 +207,10 @@ export const stockMovements = pgTable(
   'stock_movements',
   {
     id: serial('id').primaryKey(),
+    /** The customer this row belongs to. Every query filters by it. */
+    tenantId: integer('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
     inventoryItemId: integer('inventory_item_id')
       .notNull()
       .references(() => inventoryItems.id, { onDelete: 'cascade' }),
@@ -132,6 +240,10 @@ export const parLevels = pgTable('par_levels', {
 
 export const recipes = pgTable('recipes', {
   id: serial('id').primaryKey(),
+  /** The customer this row belongs to. Every query filters by it. */
+  tenantId: integer('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
   name: text('name').notNull(),
   /**
    * Cost in whole US cents, so $1.14 is 114. Cents and not dollars because the
@@ -152,6 +264,10 @@ export const recipeIngredients = pgTable(
   'recipe_ingredients',
   {
     id: serial('id').primaryKey(),
+    /** The customer this row belongs to. Every query filters by it. */
+    tenantId: integer('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
     recipeId: integer('recipe_id')
       .notNull()
       .references(() => recipes.id, { onDelete: 'cascade' }),
@@ -170,6 +286,10 @@ export const sales = pgTable(
   'sales',
   {
     id: serial('id').primaryKey(),
+    /** The customer this row belongs to. Every query filters by it. */
+    tenantId: integer('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
     posId: integer('pos_id')
       .notNull()
       .references(() => pointsOfSale.id, { onDelete: 'restrict' }),
@@ -192,6 +312,10 @@ export const orders = pgTable(
   'orders',
   {
     id: serial('id').primaryKey(),
+    /** The customer this row belongs to. Every query filters by it. */
+    tenantId: integer('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
     posId: integer('pos_id')
       .notNull()
       .references(() => pointsOfSale.id, { onDelete: 'restrict' }),
@@ -210,6 +334,10 @@ export const inventoryTransactions = pgTable(
   'inventory_transactions',
   {
     id: serial('id').primaryKey(),
+    /** The customer this row belongs to. Every query filters by it. */
+    tenantId: integer('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
     /** 'IMPORT' | 'EXPORT' */
     type: text('type').notNull(),
     inventoryItemId: integer('inventory_item_id')
