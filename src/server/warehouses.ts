@@ -6,7 +6,7 @@
  * itself, so a caller that has not established who is asking cannot compile.
  */
 
-import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 
 import { db } from '@/db';
 import { storageRooms, warehouses } from '@/db/schema';
@@ -55,22 +55,40 @@ function row(r: typeof warehouses.$inferSelect): BackendWarehouseRow {
 
 export async function listWarehouses(
   tenantId: number,
-  filters: { search?: string; page?: number; limit?: number } = {},
+  filters: {
+    search?: string;
+    page?: number;
+    limit?: number;
+    /**
+     * The warehouses this person is assigned, or `null` for no limit.
+     *
+     * `null` is the admin's answer and `[]` is a real one: a warehouse member
+     * with nothing assigned yet sees nothing.
+     */
+    warehouseIds?: number[] | null;
+  } = {},
 ): Promise<{ items: BackendWarehouseRow[]; pagination: Pagination }> {
   const page = Math.max(1, filters.page ?? 1);
   const limit = Math.max(1, filters.limit ?? 10);
   const needle = filters.search?.trim();
-  // The tenant filter is first and unconditional; the search narrows inside it.
-  const where = needle
-    ? and(
-        eq(warehouses.tenantId, tenantId),
-        or(
+  const assigned =
+    filters.warehouseIds === undefined || filters.warehouseIds === null
+      ? undefined
+      : filters.warehouseIds.length === 0
+        ? sql`false`
+        : inArray(warehouses.id, filters.warehouseIds);
+  // The tenant filter is first and unconditional; the rest narrows inside it.
+  const where = and(
+    eq(warehouses.tenantId, tenantId),
+    assigned,
+    needle
+      ? or(
           ilike(warehouses.name, `%${needle}%`),
           ilike(warehouses.city, `%${needle}%`),
           ilike(warehouses.district, `%${needle}%`),
-        ),
-      )
-    : eq(warehouses.tenantId, tenantId);
+        )
+      : undefined,
+  );
 
   const [{ count }] = await db
     .select({ count: sql<number>`count(*)::int` })

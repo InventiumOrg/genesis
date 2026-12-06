@@ -9,7 +9,7 @@ import {
   num,
   one,
   readBody,
-  requireUser,
+  apiPrincipal,
   unauthorized,
 } from '@/server/http';
 import { listOrders } from '@/server/orders';
@@ -17,9 +17,10 @@ import { listOrders } from '@/server/orders';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
-  if (!(await requireUser())) return unauthorized();
+  const p = await apiPrincipal();
+  if (!p) return unauthorized();
   return handle(async () => {
-    const { items, pagination } = await listOrders(listParams(request, 10));
+    const { items, pagination } = await listOrders(p.tenantId, listParams(request, 10));
     return NextResponse.json({ orders: items, pagination });
   });
 }

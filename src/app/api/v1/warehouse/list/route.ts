@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 
+import { warehouseScope } from '@/lib/roles';
 import {
+  apiPrincipal,
   badRequest,
   data,
   handle,
@@ -9,7 +11,6 @@ import {
   num,
   one,
   readBody,
-  requireUser,
   unauthorized,
 } from '@/server/http';
 import { listWarehouses } from '@/server/warehouses';
@@ -17,9 +18,10 @@ import { listWarehouses } from '@/server/warehouses';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
-  if (!(await requireUser())) return unauthorized();
+  const p = await apiPrincipal();
+  if (!p) return unauthorized();
   return handle(async () => {
-    const { items, pagination } = await listWarehouses(listParams(request, 10));
+    const { items, pagination } = await listWarehouses(p.tenantId, { ...listParams(request, 10), warehouseIds: warehouseScope(p) });
     return NextResponse.json({ warehouses: items, pagination });
   });
 }

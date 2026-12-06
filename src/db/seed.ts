@@ -148,6 +148,7 @@ async function main() {
   if (pars.length) {
     await db.insert(parLevels).values(
       pars.map((i) => ({
+        tenantId,
         inventoryItemId: byName.get(i.name)!.id,
         minQty: i.par![0],
         maxQty: i.par![1],
@@ -210,7 +211,7 @@ async function main() {
       at.setDate(at.getDate() - day);
       at.setHours(between(7, 21), between(0, 59), between(0, 59), 0);
 
-      await createSale({
+      await createSale(tenantId, {
         posId: pick(activePos).id,
         recipeId: recipe.id,
         price: PRICES[recipe.name] ?? 117,

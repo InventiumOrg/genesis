@@ -1,11 +1,13 @@
 import ComponentCard from "@/components/common/ComponentCard";
 import PageBreadcrumb from "@/components/common/PageBreadCrumb";
+import OrderPad from "@/components/orders/OrderPad";
 import OrdersTableServer from "@/components/tables/OrdersTableServer";
 import OrderFilters from "@/components/tables/OrderFilters";
 import InventoryPagination from "@/components/tables/InventoryPagination";
 import { fetchOrdersServer } from "@/lib/orders-server";
+import { fetchPosListServer } from "@/lib/pos-server";
+import { fetchRecipesServer } from "@/lib/recipes-server";
 import { Metadata } from "next";
-import Link from "next/link";
 import React from "react";
 
 export const metadata: Metadata = {
@@ -25,10 +27,16 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
   const { search, page } = params;
 
   try {
-    const { orders, pagination } = await fetchOrdersServer({
-      search,
-      page: page ? parseInt(page, 10) : 1,
-    });
+    // The pad needs the whole menu and every till in one go: it is a counter
+    // screen, so paging through recipes mid-order is not a thing it can do.
+    const [{ orders, pagination }, { posList }, { recipes }] = await Promise.all([
+      fetchOrdersServer({
+        search,
+        page: page ? parseInt(page, 10) : 1,
+      }),
+      fetchPosListServer({ limit: 200 }),
+      fetchRecipesServer({ limit: 200 }),
+    ]);
 
     return (
       <div>
@@ -36,11 +44,7 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
           pageTitle="Orders"
           section="Service"
           description="Incoming stock orders and their state."
-          actions={
-            <Link href="/orders/add" className="inline-flex h-10 items-center justify-center rounded-sm bg-brand-900 px-4 text-sm font-semibold text-white transition-colors hover:bg-brand-800 dark:bg-brand-500 dark:hover:bg-brand-400">
-              New order
-            </Link>
-          }
+          actions={<OrderPad posList={posList} menu={recipes} />}
         />
         <div className="space-y-6">
 

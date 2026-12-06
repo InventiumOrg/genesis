@@ -10,6 +10,9 @@
 import { auth } from '@clerk/nextjs/server';
 import { NextResponse } from 'next/server';
 
+import type { Principal } from '@/lib/roles';
+import { currentPrincipal } from './session';
+
 export type Body = Record<string, string | string[]>;
 
 export async function requireUser(): Promise<string | null> {
@@ -17,8 +20,28 @@ export async function requireUser(): Promise<string | null> {
   return userId ?? null;
 }
 
+/**
+ * Who is calling, or `null`.
+ *
+ * Every handler starts here rather than with `requireUser`. A user id alone
+ * says somebody is signed in; it does not say which customer's rows they may
+ * read, and a handler holding only an id has nothing to filter by.
+ */
+export async function apiPrincipal(): Promise<Principal | null> {
+  return currentPrincipal();
+}
+
 export const unauthorized = () =>
   NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+
+/**
+ * Signed in, in the right tenant, and still not allowed.
+ *
+ * Kept apart from 401: re-signing-in will not help a member who tried to
+ * write, and telling them to is a worse answer than saying no.
+ */
+export const forbidden = (message = 'Not allowed for your role') =>
+  NextResponse.json({ error: message }, { status: 403 });
 
 export const notFound = (what = 'Record') =>
   NextResponse.json({ error: `${what} not found` }, { status: 404 });

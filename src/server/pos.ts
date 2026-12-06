@@ -1,6 +1,12 @@
-/** Points of sale. An inactive terminal is out of play, never an alarm. */
+/**
+ * Points of sale. An inactive terminal is out of play, never an alarm.
+ *
+ * Every function takes `tenantId` first and every query filters by it, the
+ * same shape as `warehouses.ts`. The join to `warehouses` is scoped too: a
+ * till may only ever name a warehouse its own tenant owns.
+ */
 
-import { desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 
 import { db } from '@/db';
 import { pointsOfSale, warehouses } from '@/db/schema';
@@ -55,15 +61,45 @@ function row(r: Record<string, unknown>): BackendPosRow {
   };
 }
 
+/** The join condition, scoped so a till cannot show another tenant's warehouse. */
+const joinWarehouse = (tenantId: number) =>
+  and(eq(pointsOfSale.warehouseId, warehouses.id), eq(warehouses.tenantId, tenantId));
+
 export async function listPos(
-  filters: { search?: string; page?: number; limit?: number } = {},
+  tenantId: number,
+  filters: {
+    search?: string;
+    page?: number;
+    limit?: number;
+    /**
+     * The tills this person is assigned, or `null` for no limit.
+     *
+     * `null` is the admin's answer and `[]` is a real one: a till worker with
+     * no till assigned yet sees nothing, which is why absent and empty must
+     * not be treated the same.
+     */
+    posIds?: number[] | null;
+  } = {},
 ): Promise<{ items: BackendPosRow[]; pagination: Pagination }> {
   const page = Math.max(1, filters.page ?? 1);
   const limit = Math.max(1, filters.limit ?? 10);
   const needle = filters.search?.trim();
-  const where = needle
-    ? or(ilike(pointsOfSale.name, `%${needle}%`), ilike(pointsOfSale.location, `%${needle}%`))
-    : undefined;
+  const assigned =
+    filters.posIds === undefined || filters.posIds === null
+      ? undefined
+      : filters.posIds.length === 0
+        ? sql`false`
+        : inArray(pointsOfSale.id, filters.posIds);
+  const where = and(
+    eq(pointsOfSale.tenantId, tenantId),
+    assigned,
+    needle
+      ? or(
+          ilike(pointsOfSale.name, `%${needle}%`),
+          ilike(pointsOfSale.location, `%${needle}%`),
+        )
+      : undefined,
+  );
 
   const [{ count }] = await db
     .select({ count: sql<number>`count(*)::int` })
@@ -73,7 +109,7 @@ export async function listPos(
   const rows = await db
     .select(selection)
     .from(pointsOfSale)
-    .leftJoin(warehouses, eq(pointsOfSale.warehouseId, warehouses.id))
+    .leftJoin(warehouses, joinWarehouse(tenantId))
     .where(where)
     .orderBy(desc(pointsOfSale.id))
     .limit(limit)
@@ -82,48 +118,88 @@ export async function listPos(
   return { items: rows.map(row), pagination: paginate(Number(count), page, limit) };
 }
 
-export async function getPos(id: number): Promise<BackendPosRow | null> {
+export async function getPos(tenantId: number, id: number): Promise<BackendPosRow | null> {
   const [found] = await db
     .select(selection)
     .from(pointsOfSale)
-    .leftJoin(warehouses, eq(pointsOfSale.warehouseId, warehouses.id))
-    .where(eq(pointsOfSale.id, id));
+    .leftJoin(warehouses, joinWarehouse(tenantId))
+    .where(and(eq(pointsOfSale.id, id), eq(pointsOfSale.tenantId, tenantId)));
   return found ? row(found) : null;
 }
 
-export async function createPos(input: PosInput): Promise<BackendPosRow> {
+/**
+ * Whether a warehouse id may be attached to a till in this tenant.
+ *
+ * `null` clears the link and is always allowed. Any other id has to belong
+ * here, or a guessed number would point a till at a stranger's warehouse.
+ */
+async function warehouseInTenant(
+  tenantId: number,
+  warehouseId: number | null,
+): Promise<boolean> {
+  if (warehouseId == null) return true;
+  const [found] = await db
+    .select({ id: warehouses.id })
+    .from(warehouses)
+    .where(and(eq(warehouses.id, warehouseId), eq(warehouses.tenantId, tenantId)));
+  return Boolean(found);
+}
+
+export async function createPos(
+  tenantId: number,
+  input: PosInput,
+): Promise<BackendPosRow | null> {
+  const warehouseId = input.warehouseId ?? null;
+  if (!(await warehouseInTenant(tenantId, warehouseId))) return null;
+
   const [created] = await db
     .insert(pointsOfSale)
     .values({
+      tenantId,
       name: input.name,
       location: input.location ?? '',
       status: input.status ?? 'active',
-      warehouseId: input.warehouseId ?? null,
+      warehouseId,
       latitude: input.latitude ?? null,
       longitude: input.longitude ?? null,
     })
     .returning({ id: pointsOfSale.id });
-  return (await getPos(created.id))!;
+  return getPos(tenantId, created.id);
 }
 
-export async function updatePos(id: number, input: Partial<PosInput>): Promise<BackendPosRow | null> {
-  const [existing] = await db.select().from(pointsOfSale).where(eq(pointsOfSale.id, id));
+export async function updatePos(
+  tenantId: number,
+  id: number,
+  input: Partial<PosInput>,
+): Promise<BackendPosRow | null> {
+  const [existing] = await db
+    .select()
+    .from(pointsOfSale)
+    .where(and(eq(pointsOfSale.id, id), eq(pointsOfSale.tenantId, tenantId)));
   if (!existing) return null;
+
+  const warehouseId =
+    input.warehouseId === undefined ? existing.warehouseId : input.warehouseId;
+  if (!(await warehouseInTenant(tenantId, warehouseId))) return null;
+
   await db
     .update(pointsOfSale)
     .set({
       name: input.name ?? existing.name,
       location: input.location ?? existing.location,
       status: input.status ?? existing.status,
-      warehouseId: input.warehouseId === undefined ? existing.warehouseId : input.warehouseId,
+      warehouseId,
       latitude: input.latitude === undefined ? existing.latitude : input.latitude,
       longitude: input.longitude === undefined ? existing.longitude : input.longitude,
     })
-    .where(eq(pointsOfSale.id, id));
-  return getPos(id);
+    .where(and(eq(pointsOfSale.id, id), eq(pointsOfSale.tenantId, tenantId)));
+  return getPos(tenantId, id);
 }
 
-export async function deletePos(id: number): Promise<boolean> {
-  const gone = await db.delete(pointsOfSale).where(eq(pointsOfSale.id, id)).returning({ id: pointsOfSale.id });
+export async function deletePos(tenantId: number, id: number): Promise<boolean> {
+  const gone = await db
+    .delete(pointsOfSale)
+    .where(and(eq(pointsOfSale.id, id), eq(pointsOfSale.tenantId, tenantId)))
+    .returning({ id: pointsOfSale.id });
   return gone.length > 0;
 }

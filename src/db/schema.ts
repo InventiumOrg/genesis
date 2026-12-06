@@ -233,6 +233,10 @@ export const parLevels = pgTable('par_levels', {
   inventoryItemId: integer('inventory_item_id')
     .primaryKey()
     .references(() => inventoryItems.id, { onDelete: 'cascade' }),
+  /** The customer this row belongs to. Every query filters by it. */
+  tenantId: integer('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
   minQty: doublePrecision('min_qty').notNull(),
   maxQty: doublePrecision('max_qty').notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

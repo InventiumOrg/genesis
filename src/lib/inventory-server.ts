@@ -5,7 +5,15 @@
  * same process; the signatures and the shapes the screens read are unchanged,
  * which is the whole point of keeping this module as the seam. When inventory
  * becomes its own service again, only the bodies go back to `fetch`.
+ *
+ * This is also where the tenant is resolved. These functions run inside a
+ * request, so they can read the session; everything in `src/server` cannot and
+ * demands a `tenantId` instead. That split is deliberate: the layer that
+ * touches the database can never answer without being told who is asking, and
+ * the screens above do not have to carry the id through every prop.
  */
+
+import { requirePrincipal } from '@/server/session';
 
 import {
   createInventoryItem,
@@ -33,14 +41,15 @@ export async function fetchInventoryOverviewServer(days = 14): Promise<{
   movements: MovementReason[];
   attention: InventoryItem[];
 }> {
+  const { tenantId } = await requirePrincipal();
   const [counts, byLocation, movements, lowStock, outOfStock] = await Promise.all([
-    inventoryStatusCounts(),
-    inventoryByLocation(),
-    movementsByReason(days),
+    inventoryStatusCounts(tenantId),
+    inventoryByLocation(tenantId),
+    movementsByReason(tenantId, days),
     // The two worst states are read as lists, not just counted, because the
     // screen names the lines rather than reporting how many there are.
-    listInventory({ status: 'Low Stock', page: 1, limit: 50 }),
-    listInventory({ status: 'Out of Stock', page: 1, limit: 50 }),
+    listInventory(tenantId, { status: 'Low Stock', page: 1, limit: 50 }),
+    listInventory(tenantId, { status: 'Out of Stock', page: 1, limit: 50 }),
   ]);
 
   // Empty before low: a line at zero stops a sale, a line running down does not.
@@ -55,13 +64,16 @@ export async function fetchInventoryItemsServer(filters: InventoryFilters = {}):
   items: InventoryItem[];
   pagination: UiPagination;
 }> {
+  const { tenantId } = await requirePrincipal();
   const { search = '', status = 'All', page = 1, limit = ITEMS_PER_PAGE } = filters;
-  const { items, pagination } = await listInventory({ search, status, page, limit });
+  const { items, pagination } = await listInventory(tenantId, { search, status, page, limit });
   return { items: items.map(mapBackendItem), pagination: uiPagination(pagination) };
 }
 
 export async function fetchInventoryItemServer(id: number): Promise<InventoryItem> {
-  const found = await getInventoryItem(id);
+  const { tenantId } = await requirePrincipal();
+  const found = await getInventoryItem(tenantId, id);
+  // Another tenant's item reads as not found, which is what it is from here.
   if (!found) throw new Error(`Inventory item ${id} not found`);
   return mapBackendItem(found);
 }
@@ -69,7 +81,8 @@ export async function fetchInventoryItemServer(id: number): Promise<InventoryIte
 export async function createInventoryItemServer(
   item: Omit<InventoryItem, 'id'>,
 ): Promise<InventoryItem> {
-  const created = await createInventoryItem({
+  const { tenantId } = await requirePrincipal();
+  const created = await createInventoryItem(tenantId, {
     name: item.name,
     unit: item.unit,
     measure: item.measure,
@@ -84,7 +97,8 @@ export async function updateInventoryItemServer(
   id: number,
   item: Partial<InventoryItem>,
 ): Promise<InventoryItem> {
-  const updated = await updateItem(id, {
+  const { tenantId } = await requirePrincipal();
+  const updated = await updateItem(tenantId, id, {
     name: item.name,
     unit: item.unit,
     measure: item.measure,
@@ -97,6 +111,7 @@ export async function updateInventoryItemServer(
 }
 
 export async function deleteInventoryItemServer(id: number): Promise<void> {
-  const gone = await deleteItem(id);
+  const { tenantId } = await requirePrincipal();
+  const gone = await deleteItem(tenantId, id);
   if (!gone) throw new Error(`Inventory item ${id} not found`);
 }

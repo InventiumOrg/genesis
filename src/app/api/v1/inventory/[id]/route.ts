@@ -1,15 +1,17 @@
 import { NextResponse } from 'next/server';
 
+import { canWrite } from '@/lib/roles';
 import {
+  apiPrincipal,
   badRequest,
   data,
+  forbidden,
   handle,
   listParams,
   notFound,
   num,
   one,
   readBody,
-  requireUser,
   unauthorized,
 } from '@/server/http';
 import { getInventoryItem, updateInventoryItem, deleteInventoryItem } from '@/server/inventory';
@@ -25,17 +27,20 @@ async function idFrom(ctx: Ctx): Promise<number | null> {
 }
 
 export async function GET(_request: Request, ctx: Ctx) {
-  if (!(await requireUser())) return unauthorized();
+  const p = await apiPrincipal();
+  if (!p) return unauthorized();
   return handle(async () => {
     const id = await idFrom(ctx);
     if (id === null) return badRequest('Invalid id');
-    const found = await getInventoryItem(id);
+    const found = await getInventoryItem(p.tenantId, id);
     return found ? data(found) : notFound('Inventory item');
   });
 }
 
 export async function PUT(request: Request, ctx: Ctx) {
-  if (!(await requireUser())) return unauthorized();
+  const p = await apiPrincipal();
+  if (!p) return unauthorized();
+  if (!canWrite(p)) return forbidden();
   return handle(async () => {
     const id = await idFrom(ctx);
     if (id === null) return badRequest('Invalid id');
@@ -48,17 +53,19 @@ export async function PUT(request: Request, ctx: Ctx) {
       location: one(body, 'location', 'Location'),
       quantity: num(one(body, 'quantity', 'Quantity'), 0),
     };
-    const updated = await updateInventoryItem(id, payload);
+    const updated = await updateInventoryItem(p.tenantId, id, payload);
     return updated ? data(updated) : notFound('Inventory item');
   });
 }
 
 export async function DELETE(_request: Request, ctx: Ctx) {
-  if (!(await requireUser())) return unauthorized();
+  const p = await apiPrincipal();
+  if (!p) return unauthorized();
+  if (!canWrite(p)) return forbidden();
   return handle(async () => {
     const id = await idFrom(ctx);
     if (id === null) return badRequest('Invalid id');
-    const gone = await deleteInventoryItem(id);
+    const gone = await deleteInventoryItem(p.tenantId, id);
     return gone ? NextResponse.json({ data: { id } }) : notFound('Inventory item');
   });
 }

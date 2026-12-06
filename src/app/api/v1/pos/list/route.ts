@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 
+import { posScope } from '@/lib/roles';
 import {
+  apiPrincipal,
   badRequest,
   data,
   handle,
@@ -9,7 +11,6 @@ import {
   num,
   one,
   readBody,
-  requireUser,
   unauthorized,
 } from '@/server/http';
 import { listPos } from '@/server/pos';
@@ -17,9 +18,10 @@ import { listPos } from '@/server/pos';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
-  if (!(await requireUser())) return unauthorized();
+  const p = await apiPrincipal();
+  if (!p) return unauthorized();
   return handle(async () => {
-    const { items, pagination } = await listPos(listParams(request, 10));
+    const { items, pagination } = await listPos(p.tenantId, { ...listParams(request, 10), posIds: posScope(p) });
     return NextResponse.json({ posList: items, pagination });
   });
 }

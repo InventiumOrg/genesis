@@ -21,6 +21,20 @@ import { paginate, q, STOCK_LOW_AT, STOCK_OK_AT, type Pagination } from './share
  */
 const onHand = sql<number>`coalesce(sum(${stockMovements.delta}), 0)`;
 
+/**
+ * The ledger join, scoped.
+ *
+ * Both sides carry `tenant_id`, and both are checked. The item side decides
+ * which items are in play; the movement side keeps a stray movement row from
+ * another tenant out of the sum, which would otherwise quietly change an
+ * on-hand figure without changing the list of items.
+ */
+const joinLedger = (tenantId: number) =>
+  and(
+    eq(stockMovements.inventoryItemId, inventoryItems.id),
+    eq(stockMovements.tenantId, tenantId),
+  );
+
 export type BackendInventoryRow = {
   ID: number;
   Name: string;
@@ -60,13 +74,18 @@ function statusHaving(status?: string) {
   return undefined;
 }
 
-function searchCondition(search?: string) {
-  if (!search?.trim()) return undefined;
+/** The tenant filter always; the search, when there is one, inside it. */
+function searchCondition(tenantId: number, search?: string) {
+  const mine = eq(inventoryItems.tenantId, tenantId);
+  if (!search?.trim()) return mine;
   const needle = `%${search.trim()}%`;
-  return or(
-    ilike(inventoryItems.name, needle),
-    ilike(inventoryItems.category, needle),
-    ilike(inventoryItems.location, needle),
+  return and(
+    mine,
+    or(
+      ilike(inventoryItems.name, needle),
+      ilike(inventoryItems.category, needle),
+      ilike(inventoryItems.location, needle),
+    ),
   );
 }
 
@@ -84,17 +103,18 @@ function row(r: Record<string, unknown>): BackendInventoryRow {
 }
 
 export async function listInventory(
+  tenantId: number,
   filters: InventoryListFilters = {},
 ): Promise<{ items: BackendInventoryRow[]; pagination: Pagination }> {
   const page = Math.max(1, filters.page ?? 1);
   const limit = Math.max(1, filters.limit ?? 5);
-  const where = searchCondition(filters.search);
+  const where = searchCondition(tenantId, filters.search);
   const having = statusHaving(filters.status);
 
   const matching = db
     .select({ id: inventoryItems.id })
     .from(inventoryItems)
-    .leftJoin(stockMovements, eq(stockMovements.inventoryItemId, inventoryItems.id))
+    .leftJoin(stockMovements, joinLedger(tenantId))
     .where(where)
     .groupBy(inventoryItems.id)
     .having(having)
@@ -105,7 +125,7 @@ export async function listInventory(
   const rows = await db
     .select(selection)
     .from(inventoryItems)
-    .leftJoin(stockMovements, eq(stockMovements.inventoryItemId, inventoryItems.id))
+    .leftJoin(stockMovements, joinLedger(tenantId))
     .where(where)
     .groupBy(inventoryItems.id)
     .having(having)
@@ -116,12 +136,15 @@ export async function listInventory(
   return { items: rows.map(row), pagination: paginate(Number(count), page, limit) };
 }
 
-export async function getInventoryItem(id: number): Promise<BackendInventoryRow | null> {
+export async function getInventoryItem(
+  tenantId: number,
+  id: number,
+): Promise<BackendInventoryRow | null> {
   const [found] = await db
     .select(selection)
     .from(inventoryItems)
-    .leftJoin(stockMovements, eq(stockMovements.inventoryItemId, inventoryItems.id))
-    .where(eq(inventoryItems.id, id))
+    .leftJoin(stockMovements, joinLedger(tenantId))
+    .where(and(eq(inventoryItems.id, id), eq(inventoryItems.tenantId, tenantId)))
     .groupBy(inventoryItems.id);
   return found ? row(found) : null;
 }
@@ -135,11 +158,15 @@ export type InventoryInput = {
   quantity?: number;
 };
 
-export async function createInventoryItem(input: InventoryInput): Promise<BackendInventoryRow> {
+export async function createInventoryItem(
+  tenantId: number,
+  input: InventoryInput,
+): Promise<BackendInventoryRow> {
   return db.transaction(async (tx) => {
     const [created] = await tx
       .insert(inventoryItems)
       .values({
+        tenantId,
         name: input.name,
         unit: input.unit ?? '',
         measure: input.measure ?? '',
@@ -151,6 +178,7 @@ export async function createInventoryItem(input: InventoryInput): Promise<Backen
     const opening = Number(input.quantity ?? 0);
     if (opening !== 0) {
       await tx.insert(stockMovements).values({
+        tenantId,
         inventoryItemId: created.id,
         delta: opening,
         reason: 'opening',
@@ -172,11 +200,15 @@ export async function createInventoryItem(input: InventoryInput): Promise<Backen
 }
 
 export async function updateInventoryItem(
+  tenantId: number,
   id: number,
   input: Partial<InventoryInput>,
 ): Promise<BackendInventoryRow | null> {
   return db.transaction(async (tx) => {
-    const [existing] = await tx.select().from(inventoryItems).where(eq(inventoryItems.id, id));
+    const [existing] = await tx
+      .select()
+      .from(inventoryItems)
+      .where(and(eq(inventoryItems.id, id), eq(inventoryItems.tenantId, tenantId)));
     if (!existing) return null;
 
     await tx
@@ -189,17 +221,23 @@ export async function updateInventoryItem(
         location: input.location ?? existing.location,
         updatedAt: new Date(),
       })
-      .where(eq(inventoryItems.id, id));
+      .where(and(eq(inventoryItems.id, id), eq(inventoryItems.tenantId, tenantId)));
 
     // A quantity edit is a correction, not an overwrite: record the difference.
     if (input.quantity !== undefined) {
       const [{ onHand }] = await tx
         .select({ onHand: sql<number>`coalesce(sum(${stockMovements.delta}), 0)` })
         .from(stockMovements)
-        .where(eq(stockMovements.inventoryItemId, id));
+        .where(
+          and(
+            eq(stockMovements.inventoryItemId, id),
+            eq(stockMovements.tenantId, tenantId),
+          ),
+        );
       const delta = q(Number(input.quantity) - Number(onHand ?? 0));
       if (delta !== 0) {
         await tx.insert(stockMovements).values({
+          tenantId,
           inventoryItemId: id,
           delta,
           reason: 'adjustment',
@@ -211,29 +249,36 @@ export async function updateInventoryItem(
     const [updated] = await tx
       .select(selection)
       .from(inventoryItems)
-      .leftJoin(stockMovements, eq(stockMovements.inventoryItemId, inventoryItems.id))
-      .where(eq(inventoryItems.id, id))
+      .leftJoin(stockMovements, joinLedger(tenantId))
+      .where(and(eq(inventoryItems.id, id), eq(inventoryItems.tenantId, tenantId)))
       .groupBy(inventoryItems.id);
     return updated ? row(updated) : null;
   });
 }
 
-export async function deleteInventoryItem(id: number): Promise<boolean> {
-  const deleted = await db.delete(inventoryItems).where(eq(inventoryItems.id, id)).returning({
-    id: inventoryItems.id,
-  });
+export async function deleteInventoryItem(
+  tenantId: number,
+  id: number,
+): Promise<boolean> {
+  const deleted = await db
+    .delete(inventoryItems)
+    .where(and(eq(inventoryItems.id, id), eq(inventoryItems.tenantId, tenantId)))
+    .returning({ id: inventoryItems.id });
   return deleted.length > 0;
 }
 
 /** The readings behind one item's trace, oldest first, as running on-hand. */
 export async function inventoryHistory(
+  tenantId: number,
   id: number,
   limit = 60,
 ): Promise<{ t: string; v: number }[]> {
   const rows = await db
     .select({ delta: stockMovements.delta, at: stockMovements.occurredAt })
     .from(stockMovements)
-    .where(eq(stockMovements.inventoryItemId, id))
+    .where(
+      and(eq(stockMovements.inventoryItemId, id), eq(stockMovements.tenantId, tenantId)),
+    )
     .orderBy(stockMovements.occurredAt)
     .limit(limit);
 
@@ -245,8 +290,14 @@ export async function inventoryHistory(
 }
 
 /** The envelope the reading is judged against, or null when no par is set. */
-export async function getPar(id: number): Promise<{ min: number; max: number } | null> {
-  const [found] = await db.select().from(parLevels).where(eq(parLevels.inventoryItemId, id));
+export async function getPar(
+  tenantId: number,
+  id: number,
+): Promise<{ min: number; max: number } | null> {
+  const [found] = await db
+    .select()
+    .from(parLevels)
+    .where(and(eq(parLevels.inventoryItemId, id), eq(parLevels.tenantId, tenantId)));
   return found ? { min: found.minQty, max: found.maxQty } : null;
 }
 
@@ -257,7 +308,7 @@ export async function getPar(id: number): Promise<{ min: number; max: number } |
  * subquery and the counting happens over its result. Three `listInventory`
  * calls with a status filter would return the same numbers; this is one pass.
  */
-export async function inventoryStatusCounts(): Promise<{
+export async function inventoryStatusCounts(tenantId: number): Promise<{
   total: number;
   inStock: number;
   lowStock: number;
@@ -266,7 +317,8 @@ export async function inventoryStatusCounts(): Promise<{
   const perItem = db
     .select({ onHand: onHand.as('on_hand') })
     .from(inventoryItems)
-    .leftJoin(stockMovements, eq(stockMovements.inventoryItemId, inventoryItems.id))
+    .leftJoin(stockMovements, joinLedger(tenantId))
+    .where(eq(inventoryItems.tenantId, tenantId))
     .groupBy(inventoryItems.id)
     .as('per_item');
 
@@ -302,14 +354,15 @@ export type LocationStock = {
  * the ordering puts the location with the most empty lines at the top, because
  * that is the one being asked about.
  */
-export async function inventoryByLocation(): Promise<LocationStock[]> {
+export async function inventoryByLocation(tenantId: number): Promise<LocationStock[]> {
   const perItem = db
     .select({
       location: inventoryItems.location,
       onHand: onHand.as('on_hand'),
     })
     .from(inventoryItems)
-    .leftJoin(stockMovements, eq(stockMovements.inventoryItemId, inventoryItems.id))
+    .leftJoin(stockMovements, joinLedger(tenantId))
+    .where(eq(inventoryItems.tenantId, tenantId))
     .groupBy(inventoryItems.id, inventoryItems.location)
     .as('per_item');
 
@@ -356,7 +409,10 @@ export type MovementReason = {
  * gives and takes — an adjustment — says nothing useful as a single net
  * figure.
  */
-export async function movementsByReason(days = 14): Promise<MovementReason[]> {
+export async function movementsByReason(
+  tenantId: number,
+  days = 14,
+): Promise<MovementReason[]> {
   const since = new Date();
   since.setHours(0, 0, 0, 0);
   since.setDate(since.getDate() - (Math.max(1, days) - 1));
@@ -370,7 +426,12 @@ export async function movementsByReason(days = 14): Promise<MovementReason[]> {
       net: sql<number>`coalesce(sum(${stockMovements.delta}), 0)`,
     })
     .from(stockMovements)
-    .where(sql`${stockMovements.occurredAt} >= ${since}`)
+    .where(
+      and(
+        eq(stockMovements.tenantId, tenantId),
+        sql`${stockMovements.occurredAt} >= ${since}`,
+      ),
+    )
     .groupBy(stockMovements.reason)
     .orderBy(desc(sql`count(*)`));
 

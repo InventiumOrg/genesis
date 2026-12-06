@@ -8,7 +8,7 @@
  * without its consequences, which is why this is one transaction.
  */
 
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 
 import { db } from '@/db';
 import { pointsOfSale, recipeIngredients, recipes, sales, stockMovements } from '@/db/schema';
@@ -52,21 +52,26 @@ function row(r: Record<string, unknown>): BackendSaleRow {
 }
 
 export async function listSales(
+  tenantId: number,
   filters: { search?: string; page?: number; limit?: number } = {},
 ): Promise<{ items: BackendSaleRow[]; pagination: Pagination }> {
   const page = Math.max(1, filters.page ?? 1);
   const limit = Math.max(1, filters.limit ?? 10);
 
   // Search reaches through to the recipe and the point of sale, which is what
-  // the operator means by "find the cà phê sữa đá sales at Thảo Điền".
+  // the operator means by "find the cà phê sữa đá sales at Thảo Điền". Both
+  // subqueries carry the tenant filter as well as the outer query.
   const needle = filters.search?.trim();
   const where = needle
-    ? sql`exists (
-        select 1 from ${recipes} r where r.id = ${sales.recipeId} and r.name ilike ${'%' + needle + '%'}
-      ) or exists (
-        select 1 from ${pointsOfSale} p where p.id = ${sales.posId} and (p.name ilike ${'%' + needle + '%'} or p.location ilike ${'%' + needle + '%'})
-      )`
-    : undefined;
+    ? and(
+        eq(sales.tenantId, tenantId),
+        sql`(exists (
+          select 1 from ${recipes} r where r.id = ${sales.recipeId} and r.tenant_id = ${tenantId} and r.name ilike ${'%' + needle + '%'}
+        ) or exists (
+          select 1 from ${pointsOfSale} p where p.id = ${sales.posId} and p.tenant_id = ${tenantId} and (p.name ilike ${'%' + needle + '%'} or p.location ilike ${'%' + needle + '%'})
+        ))`,
+      )
+    : eq(sales.tenantId, tenantId);
 
   const [{ count }] = await db
     .select({ count: sql<number>`count(*)::int` })
@@ -84,20 +89,58 @@ export async function listSales(
   return { items: rows.map(row), pagination: paginate(Number(count), page, limit) };
 }
 
-export async function getSale(id: number): Promise<BackendSaleRow | null> {
-  const [found] = await db.select(selection).from(sales).where(eq(sales.id, id));
+export async function getSale(
+  tenantId: number,
+  id: number,
+): Promise<BackendSaleRow | null> {
+  const [found] = await db
+    .select(selection)
+    .from(sales)
+    .where(and(eq(sales.id, id), eq(sales.tenantId, tenantId)));
   return found ? row(found) : null;
 }
 
-export async function createSale(input: SaleInput): Promise<BackendSaleRow> {
+/**
+ * Both ids a sale points at must be this tenant's.
+ *
+ * This matters more here than on an order: a sale draws stock down through
+ * the recipe's ingredient lines, so a cross-tenant recipe id would take real
+ * stock off someone else's shelf.
+ */
+async function saleParentsInTenant(
+  tenantId: number,
+  posId: number,
+  recipeId: number,
+): Promise<boolean> {
+  const [[pos], [recipe]] = await Promise.all([
+    db
+      .select({ id: pointsOfSale.id })
+      .from(pointsOfSale)
+      .where(and(eq(pointsOfSale.id, posId), eq(pointsOfSale.tenantId, tenantId))),
+    db
+      .select({ id: recipes.id })
+      .from(recipes)
+      .where(and(eq(recipes.id, recipeId), eq(recipes.tenantId, tenantId))),
+  ]);
+  return Boolean(pos && recipe);
+}
+
+export async function createSale(
+  tenantId: number,
+  input: SaleInput,
+): Promise<BackendSaleRow | null> {
   const quantity = Math.max(1, Math.round(Number(input.quantity ?? 1)));
+  const posId = Number(input.posId);
+  const recipeId = Number(input.recipeId);
+  if (!(await saleParentsInTenant(tenantId, posId, recipeId))) return null;
 
   return db.transaction(async (tx) => {
     const [created] = await tx
       .insert(sales)
       .values({
-        posId: Number(input.posId),
-        recipeId: Number(input.recipeId),
+        tenantId,
+        posId,
+        recipeId,
         price: Math.round(Number(input.price ?? 0)),
         quantity,
       })
@@ -106,13 +149,19 @@ export async function createSale(input: SaleInput): Promise<BackendSaleRow> {
     const lines = await tx
       .select()
       .from(recipeIngredients)
-      .where(eq(recipeIngredients.recipeId, created.recipeId));
+      .where(
+        and(
+          eq(recipeIngredients.recipeId, created.recipeId),
+          eq(recipeIngredients.tenantId, tenantId),
+        ),
+      );
 
     for (const line of lines) {
       // An ingredient the stockroom does not carry is recorded on the recipe
       // but draws nothing; it is not an error and it is not invented stock.
       if (!line.inventoryItemId || !line.quantity) continue;
       await tx.insert(stockMovements).values({
+        tenantId,
         inventoryItemId: line.inventoryItemId,
         delta: q(-line.quantity * quantity),
         reason: 'sale',
@@ -127,35 +176,56 @@ export async function createSale(input: SaleInput): Promise<BackendSaleRow> {
   });
 }
 
-export async function updateSale(id: number, input: Partial<SaleInput>): Promise<BackendSaleRow | null> {
-  const [existing] = await db.select().from(sales).where(eq(sales.id, id));
+export async function updateSale(
+  tenantId: number,
+  id: number,
+  input: Partial<SaleInput>,
+): Promise<BackendSaleRow | null> {
+  const [existing] = await db
+    .select()
+    .from(sales)
+    .where(and(eq(sales.id, id), eq(sales.tenantId, tenantId)));
   if (!existing) return null;
+
+  const posId = input.posId !== undefined ? Number(input.posId) : existing.posId;
+  const nextRecipeId =
+    input.recipeId !== undefined ? Number(input.recipeId) : existing.recipeId;
+  if (!(await saleParentsInTenant(tenantId, posId, nextRecipeId))) return null;
 
   return db.transaction(async (tx) => {
     const quantity =
       input.quantity !== undefined ? Math.max(1, Math.round(Number(input.quantity))) : existing.quantity;
-    const recipeId = input.recipeId !== undefined ? Number(input.recipeId) : existing.recipeId;
+    const recipeId = nextRecipeId;
 
     await tx
       .update(sales)
       .set({
-        posId: input.posId !== undefined ? Number(input.posId) : existing.posId,
+        posId,
         recipeId,
         price: input.price !== undefined ? Math.round(Number(input.price)) : existing.price,
         quantity,
       })
-      .where(eq(sales.id, id));
+      .where(and(eq(sales.id, id), eq(sales.tenantId, tenantId)));
 
     // The old drawdown is reversed and re-drawn rather than edited, so the
     // ledger keeps both facts: what was taken, and what corrected it.
     if (quantity !== existing.quantity || recipeId !== existing.recipeId) {
+      // `refId` is a sale id, and sale ids are not unique across tenants, so
+      // the tenant filter is what keeps this from reversing a stranger's
+      // movements that happen to share the number.
       const previous = await tx
         .select()
         .from(stockMovements)
-        .where(sql`${stockMovements.refType} = 'sale' and ${stockMovements.refId} = ${id}`);
+        .where(
+          and(
+            eq(stockMovements.tenantId, tenantId),
+            sql`${stockMovements.refType} = 'sale' and ${stockMovements.refId} = ${id}`,
+          ),
+        );
 
       for (const p of previous) {
         await tx.insert(stockMovements).values({
+          tenantId,
           inventoryItemId: p.inventoryItemId,
           delta: q(-p.delta),
           reason: 'adjustment',
@@ -168,11 +238,17 @@ export async function updateSale(id: number, input: Partial<SaleInput>): Promise
       const lines = await tx
         .select()
         .from(recipeIngredients)
-        .where(eq(recipeIngredients.recipeId, recipeId));
+        .where(
+          and(
+            eq(recipeIngredients.recipeId, recipeId),
+            eq(recipeIngredients.tenantId, tenantId),
+          ),
+        );
 
       for (const line of lines) {
         if (!line.inventoryItemId || !line.quantity) continue;
         await tx.insert(stockMovements).values({
+          tenantId,
           inventoryItemId: line.inventoryItemId,
           delta: q(-line.quantity * quantity),
           reason: 'sale',
@@ -183,20 +259,37 @@ export async function updateSale(id: number, input: Partial<SaleInput>): Promise
       }
     }
 
-    const [updated] = await tx.select(selection).from(sales).where(eq(sales.id, id));
+    const [updated] = await tx
+      .select(selection)
+      .from(sales)
+      .where(and(eq(sales.id, id), eq(sales.tenantId, tenantId)));
     return updated ? row(updated) : null;
   });
 }
 
-export async function deleteSale(id: number): Promise<boolean> {
+export async function deleteSale(tenantId: number, id: number): Promise<boolean> {
   return db.transaction(async (tx) => {
+    // The sale is read first. Reversing movements for a sale this tenant does
+    // not own would put stock back on another customer's shelf.
+    const [owned] = await tx
+      .select({ id: sales.id })
+      .from(sales)
+      .where(and(eq(sales.id, id), eq(sales.tenantId, tenantId)));
+    if (!owned) return false;
+
     const previous = await tx
       .select()
       .from(stockMovements)
-      .where(sql`${stockMovements.refType} = 'sale' and ${stockMovements.refId} = ${id}`);
+      .where(
+        and(
+          eq(stockMovements.tenantId, tenantId),
+          sql`${stockMovements.refType} = 'sale' and ${stockMovements.refId} = ${id}`,
+        ),
+      );
 
     for (const p of previous) {
       await tx.insert(stockMovements).values({
+        tenantId,
         inventoryItemId: p.inventoryItemId,
         delta: q(-p.delta),
         reason: 'adjustment',
@@ -206,7 +299,10 @@ export async function deleteSale(id: number): Promise<boolean> {
       });
     }
 
-    const gone = await tx.delete(sales).where(eq(sales.id, id)).returning({ id: sales.id });
+    const gone = await tx
+      .delete(sales)
+      .where(and(eq(sales.id, id), eq(sales.tenantId, tenantId)))
+      .returning({ id: sales.id });
     return gone.length > 0;
   });
 }
@@ -230,6 +326,7 @@ const revenueSum = sql<number>`coalesce(sum(${sales.price} * ${sales.quantity}),
 const unitsSum = sql<number>`coalesce(sum(${sales.quantity}), 0)::int`;
 
 export async function revenueTotals(
+  tenantId: number,
   days = 14,
 ): Promise<{ revenue: number; units: number; sales: number; days: number }> {
   const [found] = await db
@@ -239,7 +336,9 @@ export async function revenueTotals(
       count: sql<number>`count(*)::int`,
     })
     .from(sales)
-    .where(sql`${sales.createdAt} >= ${windowStart(days)}`);
+    .where(
+      and(eq(sales.tenantId, tenantId), sql`${sales.createdAt} >= ${windowStart(days)}`),
+    );
 
   return {
     revenue: Number(found?.revenue ?? 0),
@@ -266,7 +365,10 @@ export type RevenueByPos = {
  * at zero for a fortnight is the reading the owner most needs, and dropping it
  * for having no sales rows would hide exactly that.
  */
-export async function revenueByPos(days = 14): Promise<RevenueByPos[]> {
+export async function revenueByPos(
+  tenantId: number,
+  days = 14,
+): Promise<RevenueByPos[]> {
   const since = windowStart(days);
 
   const rows = await db
@@ -280,7 +382,14 @@ export async function revenueByPos(days = 14): Promise<RevenueByPos[]> {
       count: sql<number>`count(${sales.id})::int`,
     })
     .from(pointsOfSale)
-    .leftJoin(sales, sql`${sales.posId} = ${pointsOfSale.id} and ${sales.createdAt} >= ${since}`)
+    // The tenant filter goes in the join as well as the WHERE. On a left
+    // join, a condition in the WHERE would drop a till that sold nothing,
+    // and a till at zero for a fortnight is the reading this screen is for.
+    .leftJoin(
+      sales,
+      sql`${sales.posId} = ${pointsOfSale.id} and ${sales.tenantId} = ${tenantId} and ${sales.createdAt} >= ${since}`,
+    )
+    .where(eq(pointsOfSale.tenantId, tenantId))
     .groupBy(pointsOfSale.id, pointsOfSale.name, pointsOfSale.location, pointsOfSale.status)
     .orderBy(desc(revenueSum), pointsOfSale.name);
 
@@ -311,7 +420,11 @@ export type RevenueByRecipe = {
  * screen can place takings beside it. It is not multiplied out into a margin
  * here: that would be this layer deciding what the number means.
  */
-export async function revenueByRecipe(days = 14, limit = 10): Promise<RevenueByRecipe[]> {
+export async function revenueByRecipe(
+  tenantId: number,
+  days = 14,
+  limit = 10,
+): Promise<RevenueByRecipe[]> {
   const rows = await db
     .select({
       recipeId: recipes.id,
@@ -322,8 +435,13 @@ export async function revenueByRecipe(days = 14, limit = 10): Promise<RevenueByR
       count: sql<number>`count(${sales.id})::int`,
     })
     .from(sales)
-    .innerJoin(recipes, eq(recipes.id, sales.recipeId))
-    .where(sql`${sales.createdAt} >= ${windowStart(days)}`)
+    .innerJoin(
+      recipes,
+      and(eq(recipes.id, sales.recipeId), eq(recipes.tenantId, tenantId)),
+    )
+    .where(
+      and(eq(sales.tenantId, tenantId), sql`${sales.createdAt} >= ${windowStart(days)}`),
+    )
     .groupBy(recipes.id, recipes.name, recipes.cost)
     .orderBy(desc(revenueSum), recipes.name)
     .limit(Math.max(1, limit));
@@ -345,7 +463,10 @@ export async function revenueByRecipe(days = 14, limit = 10): Promise<RevenueByR
  * the trace closes the gap and draws a fortnight of trading as if it were
  * continuous.
  */
-export async function revenueByDay(days = 14): Promise<{ t: string; v: number }[]> {
+export async function revenueByDay(
+  tenantId: number,
+  days = 14,
+): Promise<{ t: string; v: number }[]> {
   const since = windowStart(days);
 
   const rows = await db
@@ -354,7 +475,7 @@ export async function revenueByDay(days = 14): Promise<{ t: string; v: number }[
       revenue: revenueSum,
     })
     .from(sales)
-    .where(sql`${sales.createdAt} >= ${since}`)
+    .where(and(eq(sales.tenantId, tenantId), sql`${sales.createdAt} >= ${since}`))
     .groupBy(sql`date_trunc('day', ${sales.createdAt})`);
 
   const byDay = new Map(rows.map((r) => [String(r.day), Number(r.revenue ?? 0)]));
