@@ -1,8 +1,10 @@
 import React from 'react';
 
 import { CurrencyProvider } from '@/context/CurrencyContext';
+import { TenantProvider } from '@/context/TenantContext';
 import { readCurrency } from '@/lib/currency-cookie';
 import { getRate } from '@/lib/exchange-rate';
+import { tenantOf } from '@/server/principal';
 import { ensurePrincipal } from '@/server/session';
 
 import AdminShell from './AdminShell';
@@ -36,13 +38,30 @@ export default async function AdminLayout({
   //
   // It is deliberately not awaited alongside the two reads below: those are
   // independent, while every screen under here depends on this having run.
-  await ensurePrincipal();
+  const principal = await ensurePrincipal();
 
-  const [currency, rate] = await Promise.all([readCurrency(), getRate()]);
+  // The tenant's own row is fetched alongside the two preference reads: the
+  // principal already names the tenant, so this only adds the business name
+  // the header shows, and it does not gate the others.
+  const [currency, rate, tenant] = await Promise.all([
+    readCurrency(),
+    getRate(),
+    tenantOf(principal),
+  ]);
 
   return (
-    <CurrencyProvider initialCurrency={currency} rate={rate}>
-      <AdminShell>{children}</AdminShell>
-    </CurrencyProvider>
+    <TenantProvider
+      tenant={{
+        // `ensurePrincipal` guarantees the tenant exists, so a missing row
+        // means it was deleted between those two queries. Naming it rather
+        // than rendering an empty header says that out loud.
+        name: tenant?.name ?? 'Unknown business',
+        role: principal.role,
+      }}
+    >
+      <CurrencyProvider initialCurrency={currency} rate={rate}>
+        <AdminShell>{children}</AdminShell>
+      </CurrencyProvider>
+    </TenantProvider>
   );
 }
