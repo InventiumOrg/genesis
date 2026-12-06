@@ -1,5 +1,6 @@
 "use client";
 import React, { useEffect, useRef, useState, useCallback } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSidebar } from "../context/SidebarContext";
@@ -312,17 +313,34 @@ const AppSidebar: React.FC = () => {
         <Link href="/" className="block">
           {open ? (
             <>
-              <div className="text-[19px] leading-none font-extrabold tracking-tight text-white">
-                INVENT<span className="text-orange-400">IUM</span>
+              <div className="flex items-center gap-2.5">
+                {/* The mark is black line over light fills, which disappears
+                    on the slate-teal rail, so it carries its own white tile. */}
+                <Image
+                  src="/images/logo/inventium-mark.png"
+                  alt=""
+                  width={34}
+                  height={34}
+                  priority
+                  className="shrink-0 rounded-sm bg-white p-0.5"
+                />
+                <div className="text-[19px] leading-none font-extrabold tracking-tight text-white">
+                  INVENT<span className="text-orange-400">IUM</span>
+                </div>
               </div>
               <div className="label-cap mt-1.5 !text-brand-300">
                 Stock · Service · Revenue
               </div>
             </>
           ) : (
-            <div className="text-[19px] leading-none font-extrabold tracking-tight text-white">
-              I<span className="text-orange-400">M</span>
-            </div>
+            <Image
+              src="/images/logo/inventium-mark.png"
+              alt="Inventium"
+              width={34}
+              height={34}
+              priority
+              className="rounded-sm bg-white p-0.5"
+            />
           )}
         </Link>
       </div>

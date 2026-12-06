@@ -1,3 +1,4 @@
+import Image from 'next/image';
 import Link from 'next/link';
 
 /**
@@ -27,8 +28,18 @@ export function PublicHeader({
       <div className="mx-auto flex h-14 max-w-[1536px] items-center gap-4 px-4 sm:gap-8 sm:px-6">
         <Link
           href="/"
-          className="text-[19px] leading-none font-extrabold tracking-tight text-white"
+          className="flex items-center gap-2.5 text-[19px] leading-none font-extrabold tracking-tight text-white"
         >
+          {/* The mark is black line over light fills, which disappears on the
+              slate-teal band, so it carries its own white tile. */}
+          <Image
+            src="/images/logo/inventium-mark.png"
+            alt=""
+            width={30}
+            height={30}
+            priority
+            className="shrink-0 rounded-sm bg-white p-0.5"
+          />
           INVENT<span className="text-orange-400">IUM</span>
         </Link>
         <nav aria-label={navLabel} className="hidden gap-6 lg:flex">
