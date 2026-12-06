@@ -7,6 +7,13 @@ import { fetchSalesServer } from "@/lib/sales-server";
 import type { InventoryItem } from "@/lib/inventory";
 import { dailyRevenue, type Sale } from "@/lib/sales";
 
+/**
+ * Every read on this page is tenant-scoped, so it needs the session and can
+ * never be a static file. Saying so stops the build probing it statically and
+ * logging the failure as if something were wrong.
+ */
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Sales dashboard | Inventium",
   description:

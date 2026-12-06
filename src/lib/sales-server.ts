@@ -10,6 +10,7 @@ import {
   type RevenueByPos,
   type RevenueByRecipe,
 } from '@/server/sales';
+import { requirePrincipal } from '@/server/session';
 
 import { uiPagination, type UiPagination } from './pagination';
 import { Sale, SaleFilters, SALES_PER_PAGE, mapBackendSale } from './sales';
@@ -28,11 +29,12 @@ export async function fetchRevenueServer(days = 14): Promise<{
 }> {
   // Independent reads over the same window; one slow group-by should not wait
   // on another, and none of them depends on another's result.
+  const { tenantId } = await requirePrincipal();
   const [totals, byDay, byPos, byRecipe] = await Promise.all([
-    revenueTotals(days),
-    revenueByDay(days),
-    revenueByPos(days),
-    revenueByRecipe(days),
+    revenueTotals(tenantId, days),
+    revenueByDay(tenantId, days),
+    revenueByPos(tenantId, days),
+    revenueByRecipe(tenantId, days),
   ]);
 
   return {
@@ -49,8 +51,9 @@ export async function fetchRevenueServer(days = 14): Promise<{
 export async function fetchSalesServer(
   filters: SaleFilters = {},
 ): Promise<{ sales: Sale[]; pagination: UiPagination }> {
+  const { tenantId } = await requirePrincipal();
   const { search = '', page = 1, limit = SALES_PER_PAGE } = filters;
-  const { items, pagination } = await listSales({ search, page, limit });
+  const { items, pagination } = await listSales(tenantId, { search, page, limit });
   return {
     sales: items.map((s) => mapBackendSale(s as unknown as Record<string, unknown>)),
     pagination: uiPagination(pagination),
@@ -58,7 +61,8 @@ export async function fetchSalesServer(
 }
 
 export async function fetchSaleServer(id: number): Promise<Sale> {
-  const found = await getSale(id);
+  const { tenantId } = await requirePrincipal();
+  const found = await getSale(tenantId, id);
   if (!found) throw new Error(`Sale ${id} not found`);
   return mapBackendSale(found as unknown as Record<string, unknown>);
 }

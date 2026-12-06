@@ -1,5 +1,6 @@
 /** Import/export reads for Server Components, straight from Postgres. */
 
+import { requirePrincipal } from '@/server/session';
 import { getTransaction, listTransactions } from '@/server/transactions';
 
 import {
@@ -18,7 +19,8 @@ export async function fetchTransactionsServer(
     return { transactions: [], count: 0 };
   }
 
-  const { transactions, count, nextCursor } = await listTransactions({
+  const { tenantId } = await requirePrincipal();
+  const { transactions, count, nextCursor } = await listTransactions(tenantId, {
     inventoryId,
     type: filters.type,
     limit: filters.limit ?? TRANSACTIONS_PER_PAGE,
@@ -38,7 +40,8 @@ export async function fetchTransactionServer(
   inventoryId: string,
   id: string,
 ): Promise<InventoryTransaction> {
-  const found = await getTransaction(Number.parseInt(id, 10));
+  const { tenantId } = await requirePrincipal();
+  const found = await getTransaction(tenantId, Number.parseInt(id, 10));
   if (!found) throw new Error(`Transaction ${id} not found`);
   return mapBackendTransaction(found as unknown as Record<string, unknown>);
 }

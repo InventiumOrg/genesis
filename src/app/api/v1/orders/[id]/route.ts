@@ -1,15 +1,17 @@
 import { NextResponse } from 'next/server';
 
+import { canWrite } from '@/lib/roles';
 import {
+  apiPrincipal,
   badRequest,
   data,
+  forbidden,
   handle,
   listParams,
   notFound,
   num,
   one,
   readBody,
-  requireUser,
   unauthorized,
 } from '@/server/http';
 import { getOrder, updateOrder, deleteOrder } from '@/server/orders';
@@ -25,17 +27,20 @@ async function idFrom(ctx: Ctx): Promise<number | null> {
 }
 
 export async function GET(_request: Request, ctx: Ctx) {
-  if (!(await requireUser())) return unauthorized();
+  const p = await apiPrincipal();
+  if (!p) return unauthorized();
   return handle(async () => {
     const id = await idFrom(ctx);
     if (id === null) return badRequest('Invalid id');
-    const found = await getOrder(id);
+    const found = await getOrder(p.tenantId, id);
     return found ? data(found) : notFound('Order');
   });
 }
 
 export async function PUT(request: Request, ctx: Ctx) {
-  if (!(await requireUser())) return unauthorized();
+  const p = await apiPrincipal();
+  if (!p) return unauthorized();
+  if (!canWrite(p)) return forbidden();
   return handle(async () => {
     const id = await idFrom(ctx);
     if (id === null) return badRequest('Invalid id');
@@ -45,17 +50,19 @@ export async function PUT(request: Request, ctx: Ctx) {
       recipeId: num(one(body, 'recipeId', 'RecipeID', 'recipe_id'), 0) as number,
       price: num(one(body, 'price', 'Price'), 0),
     };
-    const updated = await updateOrder(id, payload);
+    const updated = await updateOrder(p.tenantId, id, payload);
     return updated ? data(updated) : notFound('Order');
   });
 }
 
 export async function DELETE(_request: Request, ctx: Ctx) {
-  if (!(await requireUser())) return unauthorized();
+  const p = await apiPrincipal();
+  if (!p) return unauthorized();
+  if (!canWrite(p)) return forbidden();
   return handle(async () => {
     const id = await idFrom(ctx);
     if (id === null) return badRequest('Invalid id');
-    const gone = await deleteOrder(id);
+    const gone = await deleteOrder(p.tenantId, id);
     return gone ? NextResponse.json({ data: { id } }) : notFound('Order');
   });
 }

@@ -1,16 +1,18 @@
 import { NextResponse } from 'next/server';
 
+import { canWrite } from '@/lib/roles';
 import {
+  apiPrincipal,
   badRequest,
   data,
+  forbidden,
   handle,
   listParams,
   notFound,
-  num,
   nullableNum,
+  num,
   one,
   readBody,
-  requireUser,
   unauthorized,
 } from '@/server/http';
 import { createWarehouse } from '@/server/warehouses';
@@ -18,7 +20,9 @@ import { createWarehouse } from '@/server/warehouses';
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
-  if (!(await requireUser())) return unauthorized();
+  const p = await apiPrincipal();
+  if (!p) return unauthorized();
+  if (!canWrite(p)) return forbidden();
   return handle(async () => {
     const body = await readBody(request);
     const payload = {
@@ -32,6 +36,6 @@ export async function POST(request: Request) {
       longitude: nullableNum(body, 'longitude', 'Longitude'),
     };
     if (!payload.name.trim()) return badRequest('A name is required');
-    return data(await createWarehouse(payload), 201);
+    return data(await createWarehouse(p.tenantId, payload), 201);
   });
 }

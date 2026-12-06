@@ -1,5 +1,6 @@
 "use client";
 import CurrencyToggleButton from "@/components/common/CurrencyToggleButton";
+import TenantBadge from "@/components/common/TenantBadge";
 import { ThemeToggleButton } from "@/components/common/ThemeToggleButton";
 import NotificationDropdown from "@/components/header/NotificationDropdown";
 import UserDropdown from "@/components/header/UserDropdown";
@@ -65,6 +66,10 @@ const AppHeader: React.FC = () => {
             )}
             {/* Cross Icon */}
           </button>
+
+          {/* Whose data is on screen. Every figure below it is scoped to this
+              business, and until now nothing said which one. */}
+          <TenantBadge />
 
           <Link href="/" className="lg:hidden">
             <div className="text-[17px] leading-none font-extrabold tracking-tight text-brand-900 dark:text-white">

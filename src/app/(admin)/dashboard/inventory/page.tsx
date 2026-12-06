@@ -10,6 +10,13 @@ import {
   type MovementReason,
 } from "@/lib/inventory-server";
 
+/**
+ * Every read on this page is tenant-scoped, so it needs the session and can
+ * never be a static file. Saying so stops the build probing it statically and
+ * logging the failure as if something were wrong.
+ */
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Inventory dashboard | Inventium",
   description:

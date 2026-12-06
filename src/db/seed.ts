@@ -19,6 +19,7 @@ import { sql } from 'drizzle-orm';
 import { db, pool } from './index';
 import {
   inventoryItems,
+  memberships,
   inventoryTransactions,
   orders,
   parLevels,
@@ -28,6 +29,7 @@ import {
   sales,
   stockMovements,
   storageRooms,
+  tenants,
   warehouses,
 } from './schema';
 
@@ -47,7 +49,8 @@ async function reset() {
   await db.execute(sql`truncate table
     ${stockMovements}, ${inventoryTransactions}, ${sales}, ${orders},
     ${recipeIngredients}, ${recipes}, ${parLevels}, ${inventoryItems},
-    ${storageRooms}, ${pointsOfSale}, ${warehouses}
+    ${storageRooms}, ${pointsOfSale}, ${warehouses},
+    ${memberships}, ${tenants}
     restart identity cascade`);
   console.log('cleared every table');
 }
@@ -62,28 +65,41 @@ async function main() {
     return;
   }
 
+  // Everything below belongs to one tenant. `owner_user_id` is deliberately
+  // not a real Clerk id: sign in and the app creates your own tenant, so the
+  // sample business is never silently handed to the first person who arrives.
+  const [tenant] = await db
+    .insert(tenants)
+    .values({ name: 'Quán Cà Phê (sample)', ownerUserId: 'seed:sample-owner' })
+    .returning({ id: tenants.id });
+  const tenantId = tenant.id;
+
+  await db
+    .insert(memberships)
+    .values({ tenantId, userId: 'seed:sample-owner', role: 'admin' });
+
   const wh = await db
     .insert(warehouses)
     .values([
-      { name: 'Kho Thảo Điền', address: '12 Đường số 10', ward: 'Thảo Điền', district: 'Thủ Đức', city: 'Hồ Chí Minh', country: 'Việt Nam' },
-      { name: 'Kho Bình Thạnh', address: '48 Điện Biên Phủ', ward: 'Phường 25', district: 'Bình Thạnh', city: 'Hồ Chí Minh', country: 'Việt Nam' },
-      { name: 'Kho Thủ Đức', address: '7 Võ Văn Ngân', ward: 'Linh Chiểu', district: 'Thủ Đức', city: 'Hồ Chí Minh', country: 'Việt Nam' },
+      { tenantId, name: 'Kho Thảo Điền', address: '12 Đường số 10', ward: 'Thảo Điền', district: 'Thủ Đức', city: 'Hồ Chí Minh', country: 'Việt Nam' },
+      { tenantId, name: 'Kho Bình Thạnh', address: '48 Điện Biên Phủ', ward: 'Phường 25', district: 'Bình Thạnh', city: 'Hồ Chí Minh', country: 'Việt Nam' },
+      { tenantId, name: 'Kho Thủ Đức', address: '7 Võ Văn Ngân', ward: 'Linh Chiểu', district: 'Thủ Đức', city: 'Hồ Chí Minh', country: 'Việt Nam' },
     ])
     .returning();
 
   await db.insert(storageRooms).values([
-    { warehouseId: wh[0].id, name: 'Kho khô' },
-    { warehouseId: wh[0].id, name: 'Kho lạnh' },
-    { warehouseId: wh[1].id, name: 'Kho khô' },
+    { tenantId, warehouseId: wh[0].id, name: 'Kho khô' },
+    { tenantId, warehouseId: wh[0].id, name: 'Kho lạnh' },
+    { tenantId, warehouseId: wh[1].id, name: 'Kho khô' },
   ]);
 
   const pos = await db
     .insert(pointsOfSale)
     .values([
-      { name: 'Quán 3', location: 'Thảo Điền', status: 'active', warehouseId: wh[0].id },
-      { name: 'Quán 3 — quầy ngoài', location: 'Thảo Điền', status: 'active', warehouseId: wh[0].id },
-      { name: 'Quán 1', location: 'Bình Thạnh', status: 'active', warehouseId: wh[1].id },
-      { name: 'Quán 4', location: 'Thủ Đức', status: 'inactive', warehouseId: wh[2].id },
+      { tenantId, name: 'Quán 3', location: 'Thảo Điền', status: 'active', warehouseId: wh[0].id },
+      { tenantId, name: 'Quán 3 — quầy ngoài', location: 'Thảo Điền', status: 'active', warehouseId: wh[0].id },
+      { tenantId, name: 'Quán 1', location: 'Bình Thạnh', status: 'active', warehouseId: wh[1].id },
+      { tenantId, name: 'Quán 4', location: 'Thủ Đức', status: 'inactive', warehouseId: wh[2].id },
     ])
     .returning();
 
@@ -109,6 +125,7 @@ async function main() {
   const items = await db
     .insert(inventoryItems)
     .values(ITEMS.map((i) => ({
+      tenantId,
       name: i.name, unit: i.unit, measure: i.measure,
       category: i.category, location: i.location,
     })))
@@ -118,6 +135,7 @@ async function main() {
 
   await db.insert(stockMovements).values(
     ITEMS.map((i) => ({
+      tenantId,
       inventoryItemId: byName.get(i.name)!.id,
       delta: i.opening,
       reason: 'opening',
@@ -130,6 +148,7 @@ async function main() {
   if (pars.length) {
     await db.insert(parLevels).values(
       pars.map((i) => ({
+        tenantId,
         inventoryItemId: byName.get(i.name)!.id,
         minQty: i.par![0],
         maxQty: i.par![1],
@@ -151,12 +170,13 @@ async function main() {
 
   const createdRecipes = await db
     .insert(recipes)
-    .values(RECIPES.map((r) => ({ name: r.name, cost: r.cost })))
+    .values(RECIPES.map((r) => ({ tenantId, name: r.name, cost: r.cost })))
     .returning();
 
   await db.insert(recipeIngredients).values(
     RECIPES.flatMap((r, idx) =>
       r.lines.map(([name, quantity, unit]) => ({
+        tenantId,
         recipeId: createdRecipes[idx].id,
         inventoryItemId: byName.get(name)?.id ?? null,
         name,
@@ -191,7 +211,7 @@ async function main() {
       at.setDate(at.getDate() - day);
       at.setHours(between(7, 21), between(0, 59), between(0, 59), 0);
 
-      await createSale({
+      await createSale(tenantId, {
         posId: pick(activePos).id,
         recipeId: recipe.id,
         price: PRICES[recipe.name] ?? 117,
@@ -208,6 +228,7 @@ async function main() {
     const at = new Date();
     at.setDate(at.getDate() - 6);
     await db.insert(stockMovements).values({
+      tenantId,
       inventoryItemId: item.id,
       delta: name.includes('Robusta') ? 5 : name.includes('Condensed') ? 24 : 4,
       reason: 'import',
@@ -221,6 +242,7 @@ async function main() {
   const wasteAt = new Date();
   wasteAt.setDate(wasteAt.getDate() - 2);
   await db.insert(stockMovements).values({
+    tenantId,
     inventoryItemId: robusta.id,
     delta: -0.044,
     reason: 'waste',
@@ -232,6 +254,7 @@ async function main() {
     Array.from({ length: 6 }, () => {
       const recipe = pick(createdRecipes);
       return {
+        tenantId,
         posId: pick(activePos).id,
         recipeId: recipe.id,
         price: PRICES[recipe.name] ?? 117,

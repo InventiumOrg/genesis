@@ -67,35 +67,44 @@ function row(r: Record<string, unknown>): BackendTransactionRow {
   };
 }
 
-export async function listTransactions(params: {
-  inventoryId: number;
-  type?: 'IMPORT' | 'EXPORT';
-  limit?: number;
-  cursor?: string;
-}): Promise<{ transactions: BackendTransactionRow[]; count: number; nextCursor?: string }> {
+/** The join to the item, scoped: a movement may only name this tenant's item. */
+const joinItem = (tenantId: number) =>
+  and(
+    eq(inventoryTransactions.inventoryItemId, inventoryItems.id),
+    eq(inventoryItems.tenantId, tenantId),
+  );
+
+export async function listTransactions(
+  tenantId: number,
+  params: {
+    inventoryId: number;
+    type?: 'IMPORT' | 'EXPORT';
+    limit?: number;
+    cursor?: string;
+  },
+): Promise<{ transactions: BackendTransactionRow[]; count: number; nextCursor?: string }> {
   const limit = Math.min(Math.max(1, params.limit ?? 20), 100);
   const cursorId = params.cursor ? Number(params.cursor) : undefined;
 
-  const where = and(
+  // `inventoryId` arrives from the query string, so it is a guess until the
+  // tenant filter says otherwise. Filtering on the transaction's own tenant
+  // column means a stranger's item id simply returns nothing.
+  const base = and(
+    eq(inventoryTransactions.tenantId, tenantId),
     eq(inventoryTransactions.inventoryItemId, params.inventoryId),
     params.type ? eq(inventoryTransactions.type, params.type) : undefined,
-    cursorId ? lt(inventoryTransactions.id, cursorId) : undefined,
   );
+  const where = and(base, cursorId ? lt(inventoryTransactions.id, cursorId) : undefined);
 
   const [{ count }] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(inventoryTransactions)
-    .where(
-      and(
-        eq(inventoryTransactions.inventoryItemId, params.inventoryId),
-        params.type ? eq(inventoryTransactions.type, params.type) : undefined,
-      ),
-    );
+    .where(base);
 
   const rows = await db
     .select(selection)
     .from(inventoryTransactions)
-    .leftJoin(inventoryItems, eq(inventoryTransactions.inventoryItemId, inventoryItems.id))
+    .leftJoin(inventoryItems, joinItem(tenantId))
     .where(where)
     .orderBy(desc(inventoryTransactions.id))
     .limit(limit + 1);
@@ -106,15 +115,30 @@ export async function listTransactions(params: {
   return { transactions: page, count: Number(count), nextCursor };
 }
 
-export async function createTransaction(input: TransactionInput): Promise<BackendTransactionRow> {
+export async function createTransaction(
+  tenantId: number,
+  input: TransactionInput,
+): Promise<BackendTransactionRow | null> {
   const inventoryItemId = Number(input.inventoryId);
   const type = String(input.type).toUpperCase() === 'EXPORT' ? 'EXPORT' : 'IMPORT';
   const quantity = Math.abs(Number(input.quantity));
+
+  // The item has to be this tenant's before anything is written. Both rows
+  // below carry its stock, and a movement against a stranger's item would
+  // change a number on someone else's screen.
+  const [item] = await db
+    .select({ id: inventoryItems.id })
+    .from(inventoryItems)
+    .where(
+      and(eq(inventoryItems.id, inventoryItemId), eq(inventoryItems.tenantId, tenantId)),
+    );
+  if (!item) return null;
 
   const id = await db.transaction(async (tx) => {
     const [created] = await tx
       .insert(inventoryTransactions)
       .values({
+        tenantId,
         type,
         inventoryItemId,
         source: input.source ?? '',
@@ -125,6 +149,7 @@ export async function createTransaction(input: TransactionInput): Promise<Backen
       .returning();
 
     await tx.insert(stockMovements).values({
+      tenantId,
       inventoryItemId,
       delta: q(type === 'IMPORT' ? quantity : -quantity),
       reason: type.toLowerCase(),
@@ -139,20 +164,19 @@ export async function createTransaction(input: TransactionInput): Promise<Backen
     return created.id;
   });
 
-  const [found] = await db
-    .select(selection)
-    .from(inventoryTransactions)
-    .leftJoin(inventoryItems, eq(inventoryTransactions.inventoryItemId, inventoryItems.id))
-    .where(eq(inventoryTransactions.id, id));
-
-  return row(found);
+  return getTransaction(tenantId, id);
 }
 
-export async function getTransaction(id: number): Promise<BackendTransactionRow | null> {
+export async function getTransaction(
+  tenantId: number,
+  id: number,
+): Promise<BackendTransactionRow | null> {
   const [found] = await db
     .select(selection)
     .from(inventoryTransactions)
-    .leftJoin(inventoryItems, eq(inventoryTransactions.inventoryItemId, inventoryItems.id))
-    .where(eq(inventoryTransactions.id, id));
+    .leftJoin(inventoryItems, joinItem(tenantId))
+    .where(
+      and(eq(inventoryTransactions.id, id), eq(inventoryTransactions.tenantId, tenantId)),
+    );
   return found ? row(found) : null;
 }

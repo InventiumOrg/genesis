@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 
-import { badRequest, handle, requireUser, unauthorized } from '@/server/http';
+import { badRequest, handle, apiPrincipal, unauthorized } from '@/server/http';
 import { listTransactions } from '@/server/transactions';
 
 export const dynamic = 'force-dynamic';
@@ -8,7 +8,8 @@ export const dynamic = 'force-dynamic';
 type Ctx = { params: Promise<{ inventoryId: string }> };
 
 export async function GET(request: Request, ctx: Ctx) {
-  if (!(await requireUser())) return unauthorized();
+  const p = await apiPrincipal();
+  if (!p) return unauthorized();
   return handle(async () => {
     const { inventoryId } = await ctx.params;
     const id = Number.parseInt(inventoryId, 10);
@@ -18,7 +19,7 @@ export async function GET(request: Request, ctx: Ctx) {
     const typeRaw = (url.searchParams.get('type') ?? '').toUpperCase();
     const limit = Number.parseInt(url.searchParams.get('limit') ?? '20', 10);
 
-    const result = await listTransactions({
+    const result = await listTransactions(p.tenantId, {
       inventoryId: id,
       type: typeRaw === 'IMPORT' || typeRaw === 'EXPORT' ? typeRaw : undefined,
       limit: Number.isFinite(limit) ? limit : 20,
