@@ -8,13 +8,20 @@
  * draws its recipe's ingredients down through the ledger exactly as a real
  * sale would.
  *
- *   npm run db:seed            # add the sample business
- *   npm run db:seed -- --reset # clear every table first
+ *   npm run db:seed                # add the sample business, as its own tenant
+ *   npm run db:seed -- --reset     # clear every table first
+ *   npm run db:seed -- --tenant 2  # fill an existing tenant instead
+ *
+ * `--tenant` is the one to use on a database that already has customers. It
+ * fills the tenant you name and touches nothing else: no new tenant, no new
+ * membership, and never a truncate. Without it the script makes its own
+ * tenant and refuses to run at all if any data is already there, which is
+ * right for a fresh database and useless for a shared one.
  */
 
 import './load-env';
 
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 import { db, pool } from './index';
 import {
@@ -55,28 +62,91 @@ async function reset() {
   console.log('cleared every table');
 }
 
-async function main() {
-  if (process.argv.includes('--reset')) await reset();
+/**
+ * Read `--tenant <id>` off the command line.
+ *
+ * Returns `null` when the flag is absent, which is the ordinary "make your own
+ * tenant" run. A flag that is present but not a number is an error rather than
+ * a fallback: silently seeding the wrong tenant is the exact mistake this
+ * option exists to prevent.
+ */
+function tenantArg(): number | null {
+  const i = process.argv.indexOf('--tenant');
+  if (i === -1) return null;
+  const raw = process.argv[i + 1];
+  const n = Number.parseInt(raw ?? '', 10);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`--tenant needs a tenant id, got "${raw ?? ''}"`);
+  }
+  return n;
+}
+
+/**
+ * The tenant everything below is written into.
+ *
+ * Two paths. With `--tenant` the tenant must already exist, and the script
+ * only checks that it is empty — filling a tenant that already has stock would
+ * double every count on screen. Without it, a fresh tenant is created and the
+ * whole database must be empty.
+ */
+async function resolveTenant(): Promise<number | null> {
+  const asked = tenantArg();
+
+  if (asked !== null) {
+    const [found] = await db
+      .select({ id: tenants.id, name: tenants.name })
+      .from(tenants)
+      .where(eq(tenants.id, asked));
+    if (!found) {
+      console.log(`no tenant ${asked}. Nothing written.`);
+      return null;
+    }
+
+    const [{ n }] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(warehouses)
+      .where(eq(warehouses.tenantId, asked));
+    if (Number(n) > 0) {
+      console.log(`tenant ${asked} (${found.name}) already has data. Nothing written.`);
+      return null;
+    }
+
+    console.log(`seeding into tenant ${asked} (${found.name})`);
+    return asked;
+  }
 
   const existing = await db.select({ n: sql<number>`count(*)::int` }).from(warehouses);
   if (Number(existing[0].n) > 0) {
-    console.log('database already has data; pass --reset to start over');
-    await pool.end();
-    return;
+    console.log(
+      'database already has data; pass --reset to start over, or --tenant <id> to fill one tenant',
+    );
+    return null;
   }
 
-  // Everything below belongs to one tenant. `owner_user_id` is deliberately
-  // not a real Clerk id: sign in and the app creates your own tenant, so the
-  // sample business is never silently handed to the first person who arrives.
+  // `owner_user_id` is deliberately not a real Clerk id: sign in and the app
+  // creates your own tenant, so the sample business is never silently handed
+  // to the first person who arrives.
   const [tenant] = await db
     .insert(tenants)
     .values({ name: 'Quán Cà Phê (sample)', ownerUserId: 'seed:sample-owner' })
     .returning({ id: tenants.id });
-  const tenantId = tenant.id;
 
   await db
     .insert(memberships)
-    .values({ tenantId, userId: 'seed:sample-owner', role: 'admin' });
+    .values({ tenantId: tenant.id, userId: 'seed:sample-owner', role: 'admin' });
+
+  console.log(`seeding into new tenant ${tenant.id} (Quán Cà Phê (sample))`);
+  return tenant.id;
+}
+
+async function main() {
+  if (process.argv.includes('--reset')) await reset();
+
+  const tenantId = await resolveTenant();
+  if (tenantId === null) {
+    await pool.end();
+    return;
+  }
 
   const wh = await db
     .insert(warehouses)
