@@ -3,7 +3,6 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 
 import LandingRecord from '@/components/landing/LandingRecord';
-import FlagTestBanner from '@/components/launchdarkly/FlagTestBanner';
 
 export const metadata: Metadata = {
   title: 'Inventium — sell a coffee, stock goes down by itself',
@@ -22,10 +21,5 @@ export const metadata: Metadata = {
 export default async function HomePage() {
   const { userId } = await auth();
   if (userId) redirect('/dashboard');
-  return (
-    <>
-      <FlagTestBanner />
-      <LandingRecord />
-    </>
-  );
+  return <LandingRecord />;
 }
