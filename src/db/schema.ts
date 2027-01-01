@@ -42,6 +42,20 @@ export const tenants = pgTable('tenants', {
   name: text('name').notNull(),
   /** Clerk user id of the owner. The first admin, and never removable. */
   ownerUserId: text('owner_user_id').notNull(),
+  /**
+   * Which plan this customer is on — a Clerk plan slug, and a cache.
+   *
+   * Clerk holds the subscription and is the source of truth. It is copied here
+   * because Clerk bills the *owner's user*, and a till worker signing in
+   * carries no subscription of their own: asking Clerk about the session in
+   * front of you would report Free for every member of a paying tenant. The
+   * plan belongs to the tenant, so it is read where the tenant is read.
+   *
+   * `planCheckedAt` records when the copy was last taken, so a stale row is
+   * visible rather than merely suspected.
+   */
+  plan: text('plan').notNull().default('free_user'),
+  planCheckedAt: timestamp('plan_checked_at', { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 

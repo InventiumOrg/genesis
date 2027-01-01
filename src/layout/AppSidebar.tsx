@@ -24,7 +24,7 @@ type NavItem = {
   subItems?: { name: string; path: string; count?: number }[];
 };
 
-type GroupKey = "reading" | "stock" | "service";
+type GroupKey = "reading" | "stock" | "service" | "account";
 
 const navGroups: { key: GroupKey; label: string; items: NavItem[] }[] = [
   {
@@ -76,6 +76,17 @@ const navGroups: { key: GroupKey; label: string; items: NavItem[] }[] = [
           { name: "Orders", path: "/orders" },
           { name: "List", path: "/sale/list" },
         ],
+      },
+    ],
+  },
+  {
+    key: "account",
+    label: "Account",
+    items: [
+      {
+        icon: <GridIcon />,
+        name: "Billing",
+        path: "/billing",
       },
     ],
   },

@@ -17,6 +17,7 @@ import { and, eq } from 'drizzle-orm';
 
 import { db } from '@/db';
 import { membershipPos, membershipWarehouses, memberships, tenants } from '@/db/schema';
+import { DEFAULT_PLAN, isPlanSlug } from '@/lib/plans';
 import { isRole, type Principal, type Role } from '@/lib/roles';
 
 /** Thrown when a signed-in user belongs to no tenant yet. */
@@ -40,8 +41,10 @@ export async function principalFor(userId: string): Promise<Principal | null> {
       id: memberships.id,
       tenantId: memberships.tenantId,
       role: memberships.role,
+      plan: tenants.plan,
     })
     .from(memberships)
+    .innerJoin(tenants, eq(memberships.tenantId, tenants.id))
     .where(eq(memberships.userId, userId))
     .limit(1);
 
@@ -78,12 +81,20 @@ export async function principalFor(userId: string): Promise<Principal | null> {
       : Promise.resolve([] as { warehouseId: number }[]),
   ]);
 
+  // An unknown plan slug reads as Free, and does not throw the way an unknown
+  // role does. A role nobody recognises is a corrupt row; a plan nobody
+  // recognises is somebody adding a plan in the Clerk dashboard, and taking
+  // the whole product down for everyone on that plan would be the worse answer
+  // to it. Selling a feature we cannot describe would be worse still.
+  const plan = isPlanSlug(row.plan) ? row.plan : DEFAULT_PLAN;
+
   return {
     userId,
     tenantId: row.tenantId,
     role,
     assignedPosIds: posRows.map((r) => r.posId),
     assignedWarehouseIds: warehouseRows.map((r) => r.warehouseId),
+    plan,
   };
 }
 
@@ -127,6 +138,9 @@ export async function createTenantForOwner(
       role: 'admin' as const,
       assignedPosIds: [],
       assignedWarehouseIds: [],
+      // A brand new tenant is on Free until Clerk says otherwise. The webhook
+      // moves it the moment they subscribe; nothing here has to guess.
+      plan: DEFAULT_PLAN,
     };
   });
 }
