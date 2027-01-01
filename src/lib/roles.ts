@@ -27,6 +27,8 @@
  * A role alone answers neither. It says which of the two matters.
  */
 
+import { planHas, type Feature, type PlanSlug } from './plans';
+
 export const ROLES = [
   'admin',
   'outlet_admin',
@@ -73,7 +75,27 @@ export type Principal = {
   role: Role;
   assignedPosIds: number[];
   assignedWarehouseIds: number[];
+  /**
+   * The tenant's plan, not this person's.
+   *
+   * Clerk bills the owner's user account, so a till worker's own session
+   * carries no subscription. Reading the plan off the session would report
+   * Free for every member of a paying tenant. It is read from `tenants`
+   * alongside the tenant id, which is the only place both are true at once.
+   */
+  plan: PlanSlug;
 };
+
+/**
+ * Whether the tenant's plan includes a feature.
+ *
+ * Separate from `canWrite` and the rest on purpose: a role says whether this
+ * person is allowed, a plan says whether the product is bought. Both have to
+ * be true, and a refusal should say which one failed.
+ */
+export function planAllows(p: Principal, feature: Feature): boolean {
+  return planHas(p.plan, feature);
+}
 
 /** Only an admin adds, removes or re-roles people. */
 export function canManageUsers(p: Principal): boolean {
